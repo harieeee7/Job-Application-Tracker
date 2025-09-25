@@ -1,0 +1,14 @@
+{
+  "model_type": "tfidf_logistic_regression",
+  "accuracy": 0.8333333333333334,
+  "classes": [
+    "application_rejected",
+    "application_sent",
+    "application_viewed",
+    "interview_completed",
+    "interview_scheduled",
+    "offer_received"
+  ],
+  "n_features": 304,
+  "n_samples": 24
+}

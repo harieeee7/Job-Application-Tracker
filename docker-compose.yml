@@ -1,0 +1,164 @@
+version: '3.8'
+
+services:
+  # MongoDB Database
+  mongodb:
+    image: mongo:7.0
+    container_name: careersync-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: password123
+      MONGO_INITDB_DATABASE: careersync
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+      - ./infra/mongo-init.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
+    networks:
+      - careersync-network
+
+  # Redis Cache & Message Broker
+  redis:
+    image: redis:7.2-alpine
+    container_name: careersync-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass password123
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - careersync-network
+
+  # ML Inference Service
+  ml-inference:
+    build:
+      context: ./inference
+      dockerfile: Dockerfile
+    container_name: careersync-ml-inference
+    restart: unless-stopped
+    environment:
+      - MODEL_DIR=/app/model
+      - PYTHONPATH=/app
+    ports:
+      - "8001:8001"
+    volumes:
+      - ml_models:/app/model
+    networks:
+      - careersync-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8001/health')"]
+      interval: 30s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+
+  # Backend API Server
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: careersync-backend
+    restart: unless-stopped
+    environment:
+      - FLASK_ENV=production
+      - MONGODB_URI=mongodb://admin:password123@mongodb:27017/careersync?authSource=admin
+      - REDIS_URL=redis://:password123@redis:6379/0
+      - ML_INFERENCE_URL=http://ml-inference:8001
+      - SECRET_KEY=your-secret-key-change-in-production
+      - GOOGLE_CLIENT_ID=your-google-client-id
+      - GOOGLE_CLIENT_SECRET=your-google-client-secret
+      - ENCRYPTION_KEY=your-encryption-key-32-chars-long
+    ports:
+      - "5000:5000"
+    depends_on:
+      mongodb:
+        condition: service_started
+      redis:
+        condition: service_started
+      ml-inference:
+        condition: service_healthy
+    volumes:
+      - backend_data:/app/data
+    networks:
+      - careersync-network
+
+  # Celery Worker
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: careersync-celery-worker
+    restart: unless-stopped
+    command: celery -A app.worker.celery worker --loglevel=info
+    environment:
+      - FLASK_ENV=production
+      - MONGODB_URI=mongodb://admin:password123@mongodb:27017/careersync?authSource=admin
+      - REDIS_URL=redis://:password123@redis:6379/0
+      - ML_INFERENCE_URL=http://ml-inference:8001
+      - SECRET_KEY=your-secret-key-change-in-production
+      - GOOGLE_CLIENT_ID=your-google-client-id
+      - GOOGLE_CLIENT_SECRET=your-google-client-secret
+      - ENCRYPTION_KEY=your-encryption-key-32-chars-long
+    depends_on:
+      - mongodb
+      - redis
+      - ml-inference
+    volumes:
+      - backend_data:/app/data
+    networks:
+      - careersync-network
+
+  # Celery Beat Scheduler
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: careersync-celery-beat
+    restart: unless-stopped
+    command: celery -A app.worker.celery beat --loglevel=info
+    environment:
+      - FLASK_ENV=production
+      - MONGODB_URI=mongodb://admin:password123@mongodb:27017/careersync?authSource=admin
+      - REDIS_URL=redis://:password123@redis:6379/0
+      - ML_INFERENCE_URL=http://ml-inference:8000
+      - SECRET_KEY=your-secret-key-change-in-production
+      - ENCRYPTION_KEY=your-encryption-key-32-chars-long
+    depends_on:
+      - mongodb
+      - redis
+    volumes:
+      - celery_beat_data:/app/celerybeat-schedule
+    networks:
+      - careersync-network
+
+  # Frontend Web Application
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: careersync-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - careersync-network
+
+volumes:
+  mongodb_data:
+    driver: local
+  redis_data:
+    driver: local
+  ml_models:
+    driver: local
+  backend_data:
+    driver: local
+  celery_beat_data:
+    driver: local
+
+networks:
+  careersync-network:
+    driver: bridge
